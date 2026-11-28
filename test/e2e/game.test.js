@@ -339,12 +339,14 @@ test('遊戲有回報載入進度時, 載入畫面顯示百分比, 等遊戲說�
   await ctx.close();
 });
 
-test('30 秒介紹: 還沒有影片的遊戲不放按鈕', async () => {
+test('30 秒介紹: 有影片的遊戲才放按鈕', async () => {
   const ctx = await browser.newContext(PC);
   const page = await ctx.newPage();
+  await editGames(page, js => js.replace("trailer: 'media/trailer-jelly-jinni.mp4',", '')); // 把接力吉尼的影片拿掉
   await page.goto(srv.url + '#play');
   await page.locator('#glist .gi').first().waitFor();
-  assert.equal(await page.locator('[data-trailer]').count(), 0);
+  assert.equal(await page.locator('#glist .gi:has-text("靠死亡推進＋平台跳躍") [data-trailer]').count(), 0, '沒影片的不放');
+  assert.equal(await page.locator('#glist [data-trailer]').count(), await page.locator('#glist .gi').count() - 1, '有影片的都有按鈕');
   await ctx.close();
 });
 
@@ -352,10 +354,6 @@ test('30 秒介紹: 清單橫幅開彈窗, 不是全螢幕, Esc 關掉後焦點�
   for (const opt of [PC, PHONE]) {
     const ctx = await browser.newContext(opt);
     const page = await ctx.newPage();
-    await page.route('**/js/games.js', async r => { // 假裝這款已經有影片
-      const res = await r.fetch();
-      r.fulfill({ response: res, body: (await res.text()).replace("code: 'dungeon-zoo',", "code: 'dungeon-zoo', trailer: 'media/trailer-dungeon-zoo.mp4',") });
-    });
     await page.goto(srv.url + '#play/jelly-jinni');
     await page.locator('#glist .gi').first().waitFor();
     if (opt === PHONE) await page.goto(srv.url + '#play');
@@ -386,7 +384,6 @@ test('30 秒介紹: 清單橫幅開彈窗, 不是全螢幕, Esc 關掉後焦點�
 test('遊戲清單: 類型標籤與 30 秒介紹跟著橫幅一起位移, 選中時滑過、再點一次都不會錯開', async () => {
   const ctx = await browser.newContext(PC);
   const page = await ctx.newPage();
-  await editGames(page, js => js.replace("code: 'dungeon-zoo',", "code: 'dungeon-zoo', trailer: 'media/trailer-dungeon-zoo.mp4',"));
   await page.goto(srv.url + '#play/dungeon-zoo');
   const gi = page.locator('#glist .gi.sel');
   await gi.waitFor();

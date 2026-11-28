@@ -288,7 +288,7 @@ test('透明人連結: 進站後完全不載入 PostHog, 角落顯示透明模�
 test('30 秒介紹: 點開送一筆, 關掉送一筆開了多久、實際播放幾秒、最遠看到幾 %、有沒有看完、怎麼關的; 開著直接離開也會送', async () => {
   const { ctx, page, calls } = await open('dark', '#play', p => p.route('**/js/games.js', async r => { // 假裝這款已經有影片(借首頁影片來播)
     const res = await r.fetch();
-    r.fulfill({ response: res, body: (await res.text()).replace("code: 'dungeon-zoo',", "code: 'dungeon-zoo', trailer: 'media/pvd-dark.mp4',") });
+    r.fulfill({ response: res, body: (await res.text()).replace("trailer: 'media/trailer-dungeon-zoo.mp4'", "trailer: 'media/pvd-dark.mp4'") });
   }));
   const ev = async name => events(await calls()).filter(c => c[1] === name).map(c => c[2]);
   const btn = page.locator('#glist .gi:has-text("搜打撤＋自動經營") .vb');
