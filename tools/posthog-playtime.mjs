@@ -38,8 +38,14 @@ console.log(`數據起算: ${SINCE}(台灣時間)`);
 const hogql = query => ({ kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: quoteCJK(query) } });
 // 一段前景時間超過 2 小時視為分頁擺著沒看, 只算 2 小時
 const FG = 'least(toFloat(properties.fg_ms), 7200000)';
+// 排除機器: 社群平台抓連結預覽、Google 掃描等程式會從國外機房開網頁, 只開首頁、不點任何東西。
+// 只算地點在台灣或日本, 或在網站上點過任何東西的人(國外又沒點東西的真人會被漏掉)
+const REAL = `person_id IN (SELECT person_id FROM events WHERE ${SINCE_SQL}
+    AND (toString(properties.$geoip_country_code) IN ('TW', 'JP') OR toString(properties.interacted) = 'true'))`;
+const REAL_NOTE = '只算地點在台灣或日本、或在網站上點過任何東西的人(排除國外機房的預覽與掃描程式)';
 
 async function upsert(name, description, query) {
+  if (query.includes(REAL)) description += '。' + REAL_NOTE;
   const old = existing.find(i => i.name === name);
   if (old) { await ph(`/insights/${old.id}/`, { description, query: hogql(query) }, 'PATCH'); console.log(`已更新: ${name}`); }
   else { await ph('/insights/', { name, description, dashboards: [dash?.id], query: hogql(query) }); console.log(`已新增: ${name}`); }
@@ -73,9 +79,9 @@ SELECT multiIf(src != '', multiIf(src = 'threads', 'Threads', src = 'facebook', 
   sum(u) AS 不重複人數, sum(c) AS 連結點擊次數
 FROM (
   SELECT argMin(src, timestamp) AS src, argMin(link, timestamp) AS link, argMin(camp, timestamp) AS camp, argMin(post, timestamp) AS post, argMin(dev, timestamp) AS dev, 1 AS u, 0 AS c
-  FROM (SELECT person_id, timestamp, ${SRC_COLS} FROM events WHERE ${SINCE_SQL}) GROUP BY person_id
+  FROM (SELECT person_id, timestamp, ${SRC_COLS} FROM events WHERE ${SINCE_SQL} AND ${REAL}) GROUP BY person_id
   UNION ALL
-  SELECT ${SRC_COLS}, 0 AS u, 1 AS c FROM events WHERE event = 'link_open' AND ${SINCE_SQL}
+  SELECT ${SRC_COLS}, 0 AS u, 1 AS c FROM events WHERE event = 'link_open' AND ${SINCE_SQL} AND ${REAL}
 )
 GROUP BY 來源平台, 活動, 貼文代號, 裝置 ORDER BY 不重複人數 + 連結點擊次數 DESC`);
 
@@ -90,14 +96,14 @@ GROUP BY 遊戲, 關卡 ORDER BY 遊戲, 關卡`);
 await upsert('每人在網站停留時間', '每人看得到網頁的時間加總(含玩遊戲、跨多次造訪)', `
 SELECT count() AS 人數, round(avg(t) / 60000, 1) AS 平均分鐘, round(median(t) / 60000, 1) AS 中位數分鐘, round(max(t) / 60000, 1) AS 最長分鐘
 FROM (SELECT person_id, sum(${FG}) AS t FROM events
-  WHERE event = 'engaged' AND ${SINCE_SQL} GROUP BY person_id)`);
+  WHERE event = 'engaged' AND ${SINCE_SQL} AND ${REAL} GROUP BY person_id)`);
 
 await upsert('各頁面停留時間', '各頁看得到的時間; 平均每人 = 總時間 / 有到過這頁的人數', `
 SELECT multiIf(p = 'home', '首頁', p = 'play', '試玩頁', p = 'game', '遊玩中', p = 'vote', '投票頁', p = 'develop', '開發日誌', p) AS 頁面,
   count(DISTINCT person_id) AS 人數, round(sum(f) / 60000 / count(DISTINCT person_id), 1) AS 平均每人分鐘,
   round(sum(f) / 3600000, 1) AS 總時數
 FROM (SELECT person_id, toString(properties.page) AS p, ${FG} AS f FROM events
-  WHERE event = 'engaged' AND ${SINCE_SQL})
+  WHERE event = 'engaged' AND ${SINCE_SQL} AND ${REAL})
 GROUP BY 頁面 ORDER BY 總時數 DESC`);
 
 await upsert('各遊戲平均遊玩時間', '每次離開遊玩頁(含直接關分頁)一筆實際遊玩時間; 超過 2 小時不計', `
@@ -117,7 +123,7 @@ SELECT theme AS 主題, count() AS 人數, round(avg(fg) / 1000, 1) AS 平均停
 FROM (
   SELECT person_id, argMax(toString(properties.theme), timestamp) AS theme,
     sum(${FG}) AS fg, max(toString(properties.interacted) = 'true') AS inter
-  FROM events WHERE event = 'engaged' AND ${SINCE_SQL}
+  FROM events WHERE event = 'engaged' AND ${SINCE_SQL} AND ${REAL}
   GROUP BY person_id
 ) GROUP BY theme ORDER BY theme`);
 
@@ -128,7 +134,7 @@ FROM (
 const TR_PCT = (cond, name) => `round(100 * countIf(${cond}) / count(), 1) AS ${name}`;
 const TR_COLS = `count() AS 看影片人數,
   round(100 * count() / (SELECT count(DISTINCT person_id) FROM events
-    WHERE event = '$pageview' AND properties.page = 'play' AND ${SINCE_SQL}), 1) AS 佔試玩頁人數百分比`;
+    WHERE event = '$pageview' AND properties.page = 'play' AND ${SINCE_SQL} AND ${REAL}), 1) AS 佔試玩頁人數百分比`;
 await upsert('各遊戲 30 秒介紹影片', '每人每款只算一次, 歸到看得最多的那一次。佔試玩頁 = 看影片的人 / 到過試玩頁的人。看完 = 播到結尾或最遠看到 95% 以上(跳著看也算); 看了一段 = 沒看完但實際播放 10 秒以上; 只看一下就關掉 = 每次實際播放都不到 10 秒; 沒播起來 = 影片一秒都沒播(多半是網路慢或載入失敗)。四組加起來是看影片的人(關掉時沒送出紀錄的少數人不在四組裡)。「全部」= 至少看過一支的人', `
 SELECT 遊戲, 看影片人數, 佔試玩頁人數百分比, 沒播起來百分比, 只看一下就關掉百分比, 看了一段百分比, 看完百分比 FROM (
   SELECT g AS 遊戲, 0 AS k, ${TR_COLS},
@@ -168,10 +174,10 @@ SELECT 遊戲, 看影片人數, 佔試玩頁人數百分比, 沒播起來百分�
   const name = '每天進站人數';
   const query = { ...hogql(`
 SELECT toDate(toTimeZone(timestamp, 'Asia/Taipei')) AS 日期, count(DISTINCT person_id) AS 進站人數
-FROM events WHERE event = '$pageview' AND ${SINCE_SQL}
+FROM events WHERE event = '$pageview' AND ${SINCE_SQL} AND ${REAL}
 GROUP BY 日期 ORDER BY 日期`),
     display: 'ActionsLineGraph', chartSettings: { xAxis: { column: '日期' }, yAxis: [{ column: '進站人數' }] } };
-  const description = '每天有幾個人進網站(任何一頁都算, 同一人一天只算一次; 日期照台灣時間)';
+  const description = '每天有幾個人進網站(任何一頁都算, 同一人一天只算一次; 日期照台灣時間)。' + REAL_NOTE;
   const old = existing.find(i => i.name === name);
   if (old) { await ph(`/insights/${old.id}/`, { description, query }, 'PATCH'); console.log(`已更新: ${name}`); }
   else { await ph('/insights/', { name, description, dashboards: [dash?.id], query }); console.log(`已新增: ${name}`); }
