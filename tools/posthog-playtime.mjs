@@ -1,6 +1,7 @@
 // PostHog 補設定: 儀表板「PVD計畫」加上全局通關時間、各關通關時間、每人停留時間、各頁停留時間、30 秒介紹影片、每天進站人數; 主題 AB 的停留時間改成每人加總;
 // 順便修好第一次設定時中文欄位名沒加引號、跑不起來的圖表
 // 用法: node tools/posthog-playtime.mjs [--dry-run] [--since="YYYY-MM-DD HH:mm"]。已有同名圖表就跳過, 可以重跑
+// 自己人測試的紀錄: 把 person_id 加進 tools/posthog-exclude.txt 再重跑
 // 需要 .secrets.env: POSTHOG_PERSONAL_KEY、POSTHOG_PROJECT_ID、POSTHOG_HOST(例 https://us.posthog.com)
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { quoteCJK } from './hogql.mjs';
@@ -33,7 +34,12 @@ if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(SINCE)) { console.error(`起算時�
 if (sinceArg && !DRY) writeFileSync(SINCE_FILE, SINCE + '\n');
 // 趨勢與漏斗圖的日期照專案時區(UTC)解讀, 先換成 UTC
 const SINCE_UTC = new Date(SINCE.replace(' ', 'T') + ':00+08:00').toISOString().slice(0, 19);
-const SINCE_SQL = `timestamp >= toDateTime('${SINCE}:00', 'Asia/Taipei')`;
+// 排除自己人: tools/posthog-exclude.txt 列的 person_id 不算進任何查詢語法圖表(漏斗圖不受影響)
+const EXCLUDE = (existsSync('tools/posthog-exclude.txt') ? readFileSync('tools/posthog-exclude.txt', 'utf8') : '')
+  .split(/\r?\n/).map(l => l.trim()).filter(l => /^[0-9a-f-]{36}$/i.test(l));
+if (EXCLUDE.length) console.log(`排除 ${EXCLUDE.length} 人`);
+const SINCE_SQL = `timestamp >= toDateTime('${SINCE}:00', 'Asia/Taipei')`
+  + (EXCLUDE.length ? ` AND toString(person_id) NOT IN (${EXCLUDE.map(id => `'${id}'`).join(', ')})` : '');
 console.log(`數據起算: ${SINCE}(台灣時間)`);
 const hogql = query => ({ kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: quoteCJK(query) } });
 // 一段前景時間超過 2 小時視為分頁擺著沒看, 只算 2 小時
